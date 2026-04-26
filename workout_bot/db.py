@@ -141,6 +141,26 @@ class Database:
                 (datetime.utcnow().isoformat(), workout_id),
             )
 
+    def delete_workout(self, workout_id: int) -> None:
+        with self.connect() as conn:
+            entry_ids = [
+                int(row["id"])
+                for row in conn.execute(
+                    "select id from exercise_entries where workout_id = ?",
+                    (workout_id,),
+                ).fetchall()
+            ]
+            if entry_ids:
+                placeholders = ", ".join("?" for _ in entry_ids)
+                conn.execute(
+                    f"delete from exercise_sets where entry_id in ({placeholders})",
+                    entry_ids,
+                )
+            conn.execute("delete from exercise_entries where workout_id = ?", (workout_id,))
+            conn.execute("delete from cardio_entries where workout_id = ?", (workout_id,))
+            conn.execute("delete from workout_blocks where workout_id = ?", (workout_id,))
+            conn.execute("delete from workouts where id = ?", (workout_id,))
+
     def add_block(self, workout_id: int, block_type: str) -> int:
         with self.connect() as conn:
             current_order = conn.execute(

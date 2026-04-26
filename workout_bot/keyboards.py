@@ -23,10 +23,7 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
 def date_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [
-                InlineKeyboardButton("Сегодня", callback_data="date:today"),
-                InlineKeyboardButton("Вчера", callback_data="date:yesterday"),
-            ],
+            [InlineKeyboardButton("Создать тренировку на сегодня", callback_data="date:today")],
             [InlineKeyboardButton("Меню", callback_data="menu:home")],
         ]
     )
@@ -47,6 +44,7 @@ def workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Сводка", callback_data=f"summary:{workout_id}"),
                 InlineKeyboardButton("Завершить", callback_data=f"finish:{workout_id}"),
             ],
+            [InlineKeyboardButton("Удалить тренировку", callback_data=f"deleteworkout:{workout_id}")],
             [InlineKeyboardButton("Меню", callback_data="menu:home")],
         ]
     )
@@ -110,6 +108,7 @@ def weight_keyboard(entry_id: int, presets: list[float]) -> InlineKeyboardMarkup
             row = []
     if row:
         buttons.append(row)
+    buttons.append([InlineKeyboardButton("Ввести вес вручную", callback_data=f"weightmanual:{entry_id}")])
     buttons.append([InlineKeyboardButton("Отмена", callback_data=f"entryback:{entry_id}")])
     return InlineKeyboardMarkup(buttons)
 
@@ -129,8 +128,20 @@ def reps_keyboard(entry_id: int, weight: float, presets: list[int]) -> InlineKey
             row = []
     if row:
         buttons.append(row)
+    buttons.append([InlineKeyboardButton("Ввести повторы вручную", callback_data=f"repsmanual:{entry_id}:{weight}")])
     buttons.append([InlineKeyboardButton("Отмена", callback_data=f"entryback:{entry_id}")])
     return InlineKeyboardMarkup(buttons)
+
+
+def confirm_delete_workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Да, удалить", callback_data=f"deleteconfirm:{workout_id}"),
+                InlineKeyboardButton("Нет", callback_data=f"workout:{workout_id}"),
+            ]
+        ]
+    )
 
 
 def cardio_machine_keyboard(workout_id: int) -> InlineKeyboardMarkup:

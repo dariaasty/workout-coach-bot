@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from workout_bot.catalog import BLOCK_LABELS
 
 
@@ -9,9 +11,28 @@ def format_weight(value: float) -> str:
     return str(value).rstrip("0").rstrip(".")
 
 
+def format_workout_date(value: str) -> str:
+    dt = datetime.strptime(value, "%Y-%m-%d")
+    month_names = {
+        1: "января",
+        2: "февраля",
+        3: "марта",
+        4: "апреля",
+        5: "мая",
+        6: "июня",
+        7: "июля",
+        8: "августа",
+        9: "сентября",
+        10: "октября",
+        11: "ноября",
+        12: "декабря",
+    }
+    return f"{dt.day} {month_names[dt.month]} {dt.year}"
+
+
 def build_workout_summary(snapshot: dict) -> str:
     workout = snapshot["workout"]
-    lines = [f"Тренировка {workout['workout_date']}"]
+    lines = [f"Тренировка {format_workout_date(workout['workout_date'])}"]
 
     grouped: dict[str, list[str]] = {}
     for entry in snapshot["entries"]:
@@ -82,7 +103,7 @@ def build_next_workout_guidance(snapshot: dict, db, telegram_user_id: int) -> st
         if previous:
             prev_text = (
                 f"было {format_weight(previous['weight_kg'])} кг x {previous['reps']}"
-                f" ({previous['workout_date']})"
+                f" ({format_workout_date(previous['workout_date'])})"
             )
         else:
             prev_text = "это первая зафиксированная версия в боте"

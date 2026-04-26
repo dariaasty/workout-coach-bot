@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardMarkup, Update
+from telegram import Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -14,7 +14,12 @@ from telegram.ext import (
     filters,
 )
 
-from workout_bot.analysis import build_next_workout_guidance, build_workout_summary
+from workout_bot.analysis import (
+    build_next_workout_guidance,
+    build_workout_summary,
+    format_weight,
+    format_workout_date,
+)
 from workout_bot.catalog import exercise_by_index, exercise_by_name
 from workout_bot.config import load_settings
 from workout_bot.db import Database
@@ -24,7 +29,7 @@ from workout_bot.keyboards import (
     cardio_incline_keyboard,
     cardio_machine_keyboard,
     cardio_speed_keyboard,
-    date_keyboard,
+    confirm_delete_workout_keyboard,
     entry_keyboard,
     exercise_categories_keyboard,
     exercise_keyboard,
@@ -47,9 +52,28 @@ def _now_local() -> datetime:
 
 def _format_workout_hint(workout_id: int, workout_date: str) -> str:
     return (
-        f"Тренировка на {workout_date} создана.\n"
+        f"Тренировка на {format_workout_date(workout_date)} создана.\n"
         "Теперь добавляй блоки: верх, низ, спина или кардио."
     )
+
+
+def _build_weight_presets(entry: dict, base_presets: list[float]) -> list[float]:
+    presets = sorted({float(value) for value in base_presets if float(value) > 0})
+    if not presets:
+        presets = [5.0, 10.0, 15.0]
+    if entry["category"] == "lower":
+        step = 5.0
+    else:
+        diffs = [round(curr - prev, 2) for prev, curr in zip(presets, presets[1:]) if curr > prev]
+        step = min(diffs) if diffs else (2.5 if any(value % 1 for value in presets) else 5.0)
+    start = presets[0]
+    end = presets[-1] + (step * 4)
+    generated = set(presets)
+    current = start
+    while current <= end + 1e-9:
+        generated.add(round(current, 2))
+        current += step
+    return sorted(generated)
 
 
 async def _ensure_allowed(update: Update) -> bool:
@@ -81,9 +105,12 @@ async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data.pop("manual_weight_entry_id", None)
+    context.user_data.pop("manual_reps_entry_id", None)
+    context.user_data.pop("manual_reps_weight", None)
     context.user_data.pop("note_entry_id", None)
     context.user_data.pop("pending_cardio_note", None)
-    await update.effective_message.reply_text("Текущий ввод комментария очищен.")
+    await update.effective_message.reply_text("Текущий ввод очищен.")
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -98,7 +125,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     if data == "menu:new":
-        await query.edit_message_text("Выбери дату тренировки", reply_markup=date_keyboard())
+        now = _now_local().date()
+        workout_id = db.create_workout(update.effective_user.id, now.isoformat())
+        await query.edit_message_text(
+            _format_workout_hint(workout_id, now.isoformat()),
+            reply_markup=workout_keyboard(workout_id),
+        )
         return
 
     if data == "menu:last":
@@ -117,12 +149,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     if data.startswith("date:"):
-        when = data.split(":", 1)[1]
         now = _now_local().date()
-        workout_date = now if when == "today" else now - timedelta(days=1)
-        workout_id = db.create_workout(update.effective_user.id, workout_date.isoformat())
+        workout_id = db.create_workout(update.effective_user.id, now.isoformat())
         await query.edit_message_text(
-            _format_workout_hint(workout_id, workout_date.isoformat()),
+            _format_workout_hint(workout_id, now.isoformat()),
             reply_markup=workout_keyboard(workout_id),
         )
         return
@@ -202,8 +232,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         exercise = exercise_by_name(entry["exercise_name"]) or {"weight_presets": [5, 10, 15], "rep_presets": [8, 10, 12]}
         await query.edit_message_text(
             f"{entry['exercise_name']}\nВыбери вес:",
-            reply_markup=weight_keyboard(entry_id, exercise["weight_presets"]),
+            reply_markup=weight_keyboard(entry_id, _build_weight_presets(entry, exercise["weight_presets"])),
         )
+        return
+
+    if data.startswith("weightmanual:"):
+        entry_id = int(data.split(":")[1])
+        context.user_data["manual_weight_entry_id"] = entry_id
+        await query.edit_message_text("Пришли вес одним сообщением. Можно с дробной частью, например 7.5")
         return
 
     if data.startswith("weight:"):
@@ -220,11 +256,36 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
+    if data.startswith("repsmanual:"):
+        _, entry_id_raw, weight_raw = data.split(":", 2)
+        context.user_data["manual_reps_entry_id"] = int(entry_id_raw)
+        context.user_data["manual_reps_weight"] = float(weight_raw)
+        await query.edit_message_text("Пришли количество повторов одним сообщением.")
+        return
+
     if data.startswith("reps:"):
         _, entry_id_raw, weight_raw, reps_raw = data.split(":", 3)
         entry_id = int(entry_id_raw)
         db.add_set(entry_id=entry_id, weight_kg=float(weight_raw), reps=int(reps_raw))
         await _show_entry(query, entry_id, notice=f"Подход сохранен: {weight_raw} кг x {reps_raw}")
+        return
+
+    if data.startswith("deleteworkout:"):
+        workout_id = int(data.split(":")[1])
+        workout = db.get_workout(workout_id)
+        if workout is None:
+            await query.edit_message_text("Тренировка уже удалена.", reply_markup=main_menu_keyboard())
+            return
+        await query.edit_message_text(
+            f"Удалить тренировку от {format_workout_date(workout['workout_date'])}?",
+            reply_markup=confirm_delete_workout_keyboard(workout_id),
+        )
+        return
+
+    if data.startswith("deleteconfirm:"):
+        workout_id = int(data.split(":")[1])
+        db.delete_workout(workout_id)
+        await query.edit_message_text("Тренировка удалена.", reply_markup=main_menu_keyboard())
         return
 
     if data.startswith("note:"):
@@ -324,11 +385,63 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not await _ensure_allowed(update):
         return
     text = (update.effective_message.text or "").strip()
+    manual_weight_entry_id = context.user_data.pop("manual_weight_entry_id", None)
+    manual_reps_entry_id = context.user_data.pop("manual_reps_entry_id", None)
+    manual_reps_weight = context.user_data.pop("manual_reps_weight", None)
     note_entry_id = context.user_data.pop("note_entry_id", None)
     pending_cardio_entry_id = context.user_data.pop("pending_cardio_note", None)
     new_exercise_workout_id = context.user_data.pop("new_exercise_workout_id", None)
     new_exercise_category = context.user_data.pop("new_exercise_category", None)
     manage_exercise_category = context.user_data.pop("manage_exercise_category", None)
+
+    if manual_weight_entry_id:
+        entry = db.get_entry(manual_weight_entry_id)
+        if entry is None:
+            await update.effective_message.reply_text("Упражнение не найдено.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            weight = float(text.replace(",", "."))
+            if weight <= 0:
+                raise ValueError
+        except ValueError:
+            context.user_data["manual_weight_entry_id"] = manual_weight_entry_id
+            await update.effective_message.reply_text("Не смогла распознать вес. Пришли число, например 45 или 7.5")
+            return
+        exercise = exercise_by_name(entry["exercise_name"]) or {"rep_presets": [8, 10, 12]}
+        await update.effective_message.reply_text(
+            f"Вес {format_weight(weight)} кг. Теперь выбери повторы или введи их вручную.",
+            reply_markup=reps_keyboard(manual_weight_entry_id, weight, exercise["rep_presets"]),
+        )
+        return
+
+    if manual_reps_entry_id:
+        try:
+            reps = int(text)
+            if reps <= 0:
+                raise ValueError
+        except ValueError:
+            context.user_data["manual_reps_entry_id"] = manual_reps_entry_id
+            context.user_data["manual_reps_weight"] = manual_reps_weight
+            await update.effective_message.reply_text("Не смогла распознать повторы. Пришли целое число, например 12")
+            return
+        db.add_set(entry_id=manual_reps_entry_id, weight_kg=float(manual_reps_weight), reps=reps)
+        entry = db.get_entry(manual_reps_entry_id)
+        if entry is None:
+            await update.effective_message.reply_text("Подход сохранен.", reply_markup=main_menu_keyboard())
+            return
+        sets = db.get_entry_sets(manual_reps_entry_id)
+        lines = [
+            entry["exercise_name"],
+            f"Подход сохранен: {format_weight(float(manual_reps_weight))} кг x {reps}",
+            "",
+        ]
+        for idx, item in enumerate(sets, start=1):
+            lines.append(f"{idx}. {format_weight(item['weight_kg'])} кг x {item['reps']}")
+        await update.effective_message.reply_text(
+            "\n".join(lines),
+            reply_markup=entry_keyboard(manual_reps_entry_id, int(entry["workout_id"])),
+        )
+        return
 
     if note_entry_id:
         db.set_entry_note(note_entry_id, text)
@@ -395,8 +508,7 @@ async def _show_entry(query, entry_id: int, notice: str | None = None) -> None:
     if sets:
         lines.append("")
         for idx, item in enumerate(sets, start=1):
-            weight = int(item["weight_kg"]) if float(item["weight_kg"]).is_integer() else item["weight_kg"]
-            lines.append(f"{idx}. {weight} кг x {item['reps']}")
+            lines.append(f"{idx}. {format_weight(item['weight_kg'])} кг x {item['reps']}")
     else:
         lines.append("Подходов пока нет.")
     if entry["note"]:
