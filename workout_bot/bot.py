@@ -15,6 +15,7 @@ from telegram.ext import (
     filters,
 )
 
+from workout_bot.ai import AIServiceError, WorkoutAI
 from workout_bot.analysis import (
     build_completion_message,
     build_workout_summary,
@@ -41,6 +42,7 @@ logging.basicConfig(level=logging.INFO)
 
 settings = load_settings()
 db = Database(settings.database_path)
+ai = WorkoutAI(settings)
 
 
 def _now_local() -> datetime:
@@ -157,6 +159,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _show_last_summary(query, update.effective_user.id)
         return
 
+    if data == "menu:aiplan":
+        await _edit(
+            query,
+            "Для какого блока сделать AI-план на сегодня?",
+            reply_markup=exercise_categories_keyboard("planai"),
+        )
+        return
+
     if data == "menu:exercises":
         await _edit(
             query,
@@ -236,6 +246,30 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
+    if data.startswith("planai:"):
+        _, block_type = data.split(":", 1)
+        await _edit(query, "Собираю историю и готовлю AI-план на сегодня...")
+        try:
+            history = _recent_completed_snapshots(update.effective_user.id, limit=8)
+            same_block_history = _recent_same_block_snapshots(update.effective_user.id, block_type, limit=5)
+            if not history:
+                await _edit(
+                    query,
+                    "Пока мало данных: сначала сохрани хотя бы одну завершенную тренировку, и я смогу строить план осмысленно.",
+                    reply_markup=main_menu_keyboard(),
+                )
+                return
+            text = await ai.build_today_plan(
+                block_type=block_type,
+                recent_history=history,
+                recent_same_block_history=same_block_history,
+            )
+        except AIServiceError as exc:
+            await _edit(query, str(exc), reply_markup=main_menu_keyboard())
+            return
+        await _edit(query, _fit_telegram_text(text), reply_markup=main_menu_keyboard())
+        return
+
     if data.startswith("addset:"):
         entry_id = int(data.split(":")[1])
         entry = db.get_entry(entry_id)
@@ -308,6 +342,26 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             build_workout_summary(snapshot),
             reply_markup=workout_keyboard(workout_id),
         )
+        return
+
+    if data.startswith("aianalysis:"):
+        workout_id = int(data.split(":")[1])
+        snapshot = db.get_workout_snapshot(workout_id)
+        if snapshot["workout"] is None:
+            await _edit(query, "Тренировка не найдена.", reply_markup=main_menu_keyboard())
+            return
+        await _edit(query, "Готовлю AI-анализ тренировки...")
+        try:
+            history = _recent_completed_snapshots(
+                update.effective_user.id,
+                limit=8,
+                exclude_workout_id=workout_id,
+            )
+            text = await ai.build_workout_analysis(snapshot=snapshot, recent_history=history)
+        except AIServiceError as exc:
+            await _edit(query, str(exc), reply_markup=workout_keyboard(workout_id))
+            return
+        await _edit(query, _fit_telegram_text(text), reply_markup=workout_keyboard(workout_id))
         return
 
     if data.startswith("finish:"):
@@ -560,6 +614,49 @@ async def _show_last_summary(query, telegram_user_id: int) -> None:
     workout_id = int(workouts[0]["id"])
     snapshot = db.get_workout_snapshot(workout_id)
     await _edit(query, build_workout_summary(snapshot), reply_markup=workout_keyboard(workout_id))
+
+
+def _recent_completed_snapshots(
+    telegram_user_id: int,
+    limit: int = 8,
+    exclude_workout_id: int | None = None,
+) -> list[dict]:
+    workouts = db.list_latest_workouts(telegram_user_id, limit=limit * 3)
+    snapshots = []
+    for workout in workouts:
+        workout_id = int(workout["id"])
+        if exclude_workout_id is not None and workout_id == exclude_workout_id:
+            continue
+        if workout["status"] != "completed":
+            continue
+        snapshot = db.get_workout_snapshot(workout_id)
+        if snapshot["workout"] is None:
+            continue
+        snapshots.append(snapshot)
+        if len(snapshots) >= limit:
+            break
+    return snapshots
+
+
+def _recent_same_block_snapshots(telegram_user_id: int, block_type: str, limit: int = 5) -> list[dict]:
+    history = _recent_completed_snapshots(telegram_user_id, limit=limit * 3)
+    filtered = []
+    for snapshot in history:
+        if _snapshot_has_block(snapshot, block_type):
+            filtered.append(snapshot)
+        if len(filtered) >= limit:
+            break
+    return filtered
+
+
+def _snapshot_has_block(snapshot: dict, block_type: str) -> bool:
+    return any(entry["block_type"] == block_type for entry in snapshot["entries"])
+
+
+def _fit_telegram_text(text: str, limit: int = 3800) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 40].rstrip() + "\n\n...Ответ сокращен, потому что Telegram обрезает слишком длинные сообщения."
 
 
 def run() -> None:

@@ -22,6 +22,8 @@ class Settings:
     owner_id: int | None
     timezone: str
     database_path: Path
+    openai_api_key: str
+    openai_model: str
 
 
 def load_settings() -> Settings:
@@ -32,10 +34,14 @@ def load_settings() -> Settings:
     owner_id_raw = os.environ.get("TELEGRAM_OWNER_ID", "").strip()
     database_path_raw = os.environ.get("DATABASE_PATH", "data/workout_bot.sqlite3").strip()
     timezone = os.environ.get("BOT_TIMEZONE", "Asia/Almaty").strip()
+    openai_api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    openai_model = os.environ.get("OPENAI_MODEL", "gpt-5.1").strip()
 
     return Settings(
         bot_token=bot_token,
         owner_id=int(owner_id_raw) if owner_id_raw else None,
         timezone=timezone,
         database_path=(project_root / database_path_raw).resolve(),
+        openai_api_key=openai_api_key,
+        openai_model=openai_model,
     )

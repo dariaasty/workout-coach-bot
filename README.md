@@ -13,6 +13,7 @@ Telegram bot for logging workouts with buttons, storing history in SQLite, and s
 - Saves notes for an exercise, cardio, or the whole workout
 - Shows the latest workout summary
 - Supports cardio logging for treadmill only, with manual duration, speed, and incline
+- Can generate AI workout analysis and AI workout plans from history
 
 ## Tech
 
@@ -25,7 +26,8 @@ Telegram bot for logging workouts with buttons, storing history in SQLite, and s
 1. Create a Telegram bot with [@BotFather](https://t.me/BotFather) and get a token.
 2. Copy `.env.example` to `.env` and fill in the token.
 3. Optionally set `TELEGRAM_OWNER_ID` if you want to lock the bot to your account.
-4. Install dependencies:
+4. Add `OPENAI_API_KEY` if you want AI analysis and workout plans.
+5. Install dependencies:
 
 ```bash
 python3 -m venv .venv
@@ -33,7 +35,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-5. Run:
+6. Run:
 
 ```bash
 python3 main.py

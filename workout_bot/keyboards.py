@@ -14,8 +14,9 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton("Сводка", callback_data="menu:summary"),
-                InlineKeyboardButton("Упражнения", callback_data="menu:exercises"),
+                InlineKeyboardButton("План AI", callback_data="menu:aiplan"),
             ],
+            [InlineKeyboardButton("Упражнения", callback_data="menu:exercises")],
         ]
     )
 
@@ -35,6 +36,7 @@ def workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Сводка", callback_data=f"summary:{workout_id}"),
                 InlineKeyboardButton("Завершить", callback_data=f"finish:{workout_id}"),
             ],
+            [InlineKeyboardButton("AI-анализ", callback_data=f"aianalysis:{workout_id}")],
             [InlineKeyboardButton("Комментарий к тренировке", callback_data=f"workoutnote:{workout_id}")],
             [InlineKeyboardButton("Удалить тренировку", callback_data=f"deleteworkout:{workout_id}")],
             [InlineKeyboardButton("Меню", callback_data="menu:home")],
