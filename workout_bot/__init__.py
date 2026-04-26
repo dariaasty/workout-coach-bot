@@ -1,0 +1,1 @@
+"""Workout coach Telegram bot."""
