@@ -13,18 +13,9 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Последняя", callback_data="menu:last"),
             ],
             [
-                InlineKeyboardButton("План", callback_data="menu:plan"),
+                InlineKeyboardButton("Сводка", callback_data="menu:summary"),
                 InlineKeyboardButton("Упражнения", callback_data="menu:exercises"),
             ],
-        ]
-    )
-
-
-def date_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("Создать тренировку на сегодня", callback_data="date:today")],
-            [InlineKeyboardButton("Меню", callback_data="menu:home")],
         ]
     )
 
@@ -44,6 +35,7 @@ def workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Сводка", callback_data=f"summary:{workout_id}"),
                 InlineKeyboardButton("Завершить", callback_data=f"finish:{workout_id}"),
             ],
+            [InlineKeyboardButton("Комментарий к тренировке", callback_data=f"workoutnote:{workout_id}")],
             [InlineKeyboardButton("Удалить тренировку", callback_data=f"deleteworkout:{workout_id}")],
             [InlineKeyboardButton("Меню", callback_data="menu:home")],
         ]
@@ -53,7 +45,6 @@ def workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
 def exercise_keyboard(workout_id: int, block_type: str, custom_items: list[dict] | None = None) -> InlineKeyboardMarkup:
     catalog = load_catalog()
     buttons = []
-    current_row = []
     combined = []
     for index, item in enumerate(catalog[block_type]):
         combined.append(
@@ -70,17 +61,14 @@ def exercise_keyboard(workout_id: int, block_type: str, custom_items: list[dict]
             }
         )
     for item in combined:
-        current_row.append(
-            InlineKeyboardButton(
-                item["label"],
-                callback_data=item["callback"],
-            )
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    item["label"],
+                    callback_data=item["callback"],
+                )
+            ]
         )
-        if len(current_row) == 2:
-            buttons.append(current_row)
-            current_row = []
-    if current_row:
-        buttons.append(current_row)
     buttons.append([InlineKeyboardButton("Добавить новое упражнение", callback_data=f"newexercise:{workout_id}:{block_type}")])
     buttons.append([InlineKeyboardButton("Назад", callback_data=f"workout:{workout_id}")])
     return InlineKeyboardMarkup(buttons)
@@ -113,26 +101,6 @@ def weight_keyboard(entry_id: int, presets: list[float]) -> InlineKeyboardMarkup
     return InlineKeyboardMarkup(buttons)
 
 
-def reps_keyboard(entry_id: int, weight: float, presets: list[int]) -> InlineKeyboardMarkup:
-    buttons = []
-    row = []
-    for value in presets:
-        row.append(
-            InlineKeyboardButton(
-                f"{value} раз",
-                callback_data=f"reps:{entry_id}:{weight}:{value}",
-            )
-        )
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-    buttons.append([InlineKeyboardButton("Ввести повторы вручную", callback_data=f"repsmanual:{entry_id}:{weight}")])
-    buttons.append([InlineKeyboardButton("Отмена", callback_data=f"entryback:{entry_id}")])
-    return InlineKeyboardMarkup(buttons)
-
-
 def confirm_delete_workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
@@ -145,79 +113,12 @@ def confirm_delete_workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:
 
 
 def cardio_machine_keyboard(workout_id: int) -> InlineKeyboardMarkup:
-    machines = load_catalog()["cardio"]["machines"]
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(name, callback_data=f"cardio:{workout_id}:machine:{name}")] for name in machines]
-        + [[InlineKeyboardButton("Назад", callback_data=f"workout:{workout_id}")]]
+        [
+            [InlineKeyboardButton("Дорожка", callback_data=f"cardio:{workout_id}:machine:Дорожка")],
+            [InlineKeyboardButton("Назад", callback_data=f"workout:{workout_id}")],
+        ]
     )
-
-
-def cardio_duration_keyboard(workout_id: int, machine: str) -> InlineKeyboardMarkup:
-    presets = load_catalog()["cardio"]["duration_presets"]
-    buttons = []
-    row = []
-    for value in presets:
-        row.append(
-            InlineKeyboardButton(
-                f"{value} мин",
-                callback_data=f"cardio:{workout_id}:duration:{machine}:{value}",
-            )
-        )
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-    return InlineKeyboardMarkup(buttons)
-
-
-def cardio_speed_keyboard(workout_id: int, machine: str, duration: int) -> InlineKeyboardMarkup:
-    presets = load_catalog()["cardio"]["speed_presets"]
-    buttons = []
-    row = []
-    for value in presets:
-        row.append(
-            InlineKeyboardButton(
-                str(value),
-                callback_data=f"cardio:{workout_id}:speed:{machine}:{duration}:{value}",
-            )
-        )
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-    buttons.append(
-        [InlineKeyboardButton("Без скорости", callback_data=f"cardio:{workout_id}:speed:{machine}:{duration}:skip")]
-    )
-    return InlineKeyboardMarkup(buttons)
-
-
-def cardio_incline_keyboard(
-    workout_id: int,
-    machine: str,
-    duration: int,
-    speed: str,
-) -> InlineKeyboardMarkup:
-    presets = load_catalog()["cardio"]["incline_presets"]
-    buttons = []
-    row = []
-    for value in presets:
-        row.append(
-            InlineKeyboardButton(
-                str(value),
-                callback_data=f"cardio:{workout_id}:incline:{machine}:{duration}:{speed}:{value}",
-            )
-        )
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-    buttons.append(
-        [InlineKeyboardButton("Без наклона", callback_data=f"cardio:{workout_id}:incline:{machine}:{duration}:{speed}:skip")]
-    )
-    return InlineKeyboardMarkup(buttons)
 
 
 def block_title(block_type: str) -> str:

@@ -1,17 +1,18 @@
 # Workout Coach Bot
 
-Telegram bot for logging workouts with buttons, storing history in SQLite, and generating simple next-workout guidance from previous sessions.
+Telegram bot for logging workouts with buttons, storing history in SQLite, and showing readable workout summaries.
 
 ## What It Does
 
-- Creates a workout for today or yesterday
+- Creates a workout automatically for the current day
 - Lets you mix blocks inside one workout: upper, lower, back, cardio
 - Uses exercise buttons seeded from your existing `Тренировки` chat history
 - Lets you add new custom exercises from Telegram
-- Saves sets with weight and reps
-- Saves free-form notes for an exercise or cardio
+- Saves sets with preset or manual weight
+- Saves reps only from manual input
+- Saves notes for an exercise, cardio, or the whole workout
 - Shows the latest workout summary
-- Generates a simple recommendation for the next workout
+- Supports cardio logging for treadmill only, with manual duration, speed, and incline
 
 ## Tech
 
@@ -42,7 +43,7 @@ python3 main.py
 
 - `/start` - open the main menu
 - `/menu` - show the main menu again
-- `/cancel` - clear the current note flow
+- `/cancel` - clear the current note or manual input flow
 
 ## Project Layout
 

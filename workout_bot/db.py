@@ -43,6 +43,7 @@ class Database:
                     telegram_user_id integer not null,
                     workout_date text not null,
                     title text,
+                    note text,
                     status text not null default 'draft',
                     created_at text not null,
                     updated_at text not null
@@ -94,6 +95,12 @@ class Database:
                 );
                 """
             )
+            workout_columns = {
+                row["name"]
+                for row in conn.execute("pragma table_info(workouts)").fetchall()
+            }
+            if "note" not in workout_columns:
+                conn.execute("alter table workouts add column note text")
 
     def ensure_user(self, telegram_user_id: int) -> None:
         with self.connect() as conn:
@@ -139,6 +146,13 @@ class Database:
             conn.execute(
                 "update workouts set status = 'completed', updated_at = ? where id = ?",
                 (datetime.utcnow().isoformat(), workout_id),
+            )
+
+    def set_workout_note(self, workout_id: int, note: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "update workouts set note = ?, updated_at = ? where id = ?",
+                (note.strip(), datetime.utcnow().isoformat(), workout_id),
             )
 
     def delete_workout(self, workout_id: int) -> None:
@@ -285,6 +299,13 @@ class Database:
                 "update cardio_entries set note = ? where id = ?",
                 (note.strip(), cardio_entry_id),
             )
+
+    def get_cardio_entry(self, cardio_entry_id: int) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                "select * from cardio_entries where id = ?",
+                (cardio_entry_id,),
+            ).fetchone()
 
     def add_custom_exercise(self, telegram_user_id: int | None, category: str, name: str) -> int:
         with self.connect() as conn:

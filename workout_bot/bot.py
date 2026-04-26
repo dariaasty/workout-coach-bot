@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -15,7 +16,7 @@ from telegram.ext import (
 )
 
 from workout_bot.analysis import (
-    build_next_workout_guidance,
+    build_completion_message,
     build_workout_summary,
     format_weight,
     format_workout_date,
@@ -25,16 +26,12 @@ from workout_bot.config import load_settings
 from workout_bot.db import Database
 from workout_bot.keyboards import (
     block_title,
-    cardio_duration_keyboard,
-    cardio_incline_keyboard,
     cardio_machine_keyboard,
-    cardio_speed_keyboard,
     confirm_delete_workout_keyboard,
     entry_keyboard,
     exercise_categories_keyboard,
     exercise_keyboard,
     main_menu_keyboard,
-    reps_keyboard,
     weight_keyboard,
     workout_keyboard,
 )
@@ -53,8 +50,18 @@ def _now_local() -> datetime:
 def _format_workout_hint(workout_id: int, workout_date: str) -> str:
     return (
         f"Тренировка на {format_workout_date(workout_date)} создана.\n"
+        "Дата ставится автоматически на текущий день.\n"
         "Теперь добавляй блоки: верх, низ, спина или кардио."
     )
+
+
+async def _edit(query, text: str, reply_markup=None) -> None:
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except BadRequest as exc:
+        if "Message is not modified" in str(exc):
+            return
+        raise
 
 
 def _build_weight_presets(entry: dict, base_presets: list[float]) -> list[float]:
@@ -93,7 +100,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     text = (
         "Я помогу вести тренировки кнопками.\n\n"
-        "Можно собрать одну тренировку из нескольких блоков и добавить кардио отдельно."
+        "Новая тренировка всегда создается на текущую дату, а повторы, кардио и комментарии можно фиксировать по ходу."
     )
     await update.effective_message.reply_text(text, reply_markup=main_menu_keyboard())
 
@@ -105,11 +112,19 @@ async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data.pop("manual_weight_entry_id", None)
-    context.user_data.pop("manual_reps_entry_id", None)
-    context.user_data.pop("manual_reps_weight", None)
-    context.user_data.pop("note_entry_id", None)
-    context.user_data.pop("pending_cardio_note", None)
+    for key in (
+        "manual_weight_entry_id",
+        "manual_reps_entry_id",
+        "manual_reps_weight",
+        "note_entry_id",
+        "workout_note_workout_id",
+        "pending_cardio_note",
+        "cardio_workout_id",
+        "cardio_machine",
+        "cardio_duration",
+        "cardio_speed",
+    ):
+        context.user_data.pop(key, None)
     await update.effective_message.reply_text("Текущий ввод очищен.")
 
 
@@ -121,39 +136,32 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     data = query.data or ""
 
     if data == "menu:home":
-        await query.edit_message_text("Главное меню", reply_markup=main_menu_keyboard())
+        await _edit(query, "Главное меню", reply_markup=main_menu_keyboard())
         return
 
-    if data == "menu:new":
+    if data == "menu:new" or data.startswith("date:"):
         now = _now_local().date()
         workout_id = db.create_workout(update.effective_user.id, now.isoformat())
-        await query.edit_message_text(
+        await _edit(
+            query,
             _format_workout_hint(workout_id, now.isoformat()),
             reply_markup=workout_keyboard(workout_id),
         )
         return
 
     if data == "menu:last":
-        await _show_last_workout(query, update.effective_user.id)
+        await _open_last_workout(query, update.effective_user.id)
         return
 
-    if data == "menu:plan":
-        await _show_last_plan(query, update.effective_user.id)
+    if data == "menu:summary":
+        await _show_last_summary(query, update.effective_user.id)
         return
 
     if data == "menu:exercises":
-        await query.edit_message_text(
+        await _edit(
+            query,
             "Выбери категорию для нового упражнения.",
             reply_markup=exercise_categories_keyboard("managecat"),
-        )
-        return
-
-    if data.startswith("date:"):
-        now = _now_local().date()
-        workout_id = db.create_workout(update.effective_user.id, now.isoformat())
-        await query.edit_message_text(
-            _format_workout_hint(workout_id, now.isoformat()),
-            reply_markup=workout_keyboard(workout_id),
         )
         return
 
@@ -161,9 +169,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         workout_id = int(data.split(":")[1])
         workout = db.get_workout(workout_id)
         if workout is None:
-            await query.edit_message_text("Тренировка не найдена.", reply_markup=main_menu_keyboard())
+            await _edit(query, "Тренировка не найдена.", reply_markup=main_menu_keyboard())
             return
-        await query.edit_message_text(
+        await _edit(
+            query,
             _format_workout_hint(workout_id, workout["workout_date"]),
             reply_markup=workout_keyboard(workout_id),
         )
@@ -173,14 +182,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _, workout_id_raw, block_type = data.split(":", 2)
         workout_id = int(workout_id_raw)
         if block_type == "cardio":
-            await query.edit_message_text(
-                "Выбери тип кардио",
+            await _edit(
+                query,
+                "Кардио пока только на дорожке. Нажми кнопку ниже, чтобы перейти к вводу времени.",
                 reply_markup=cardio_machine_keyboard(workout_id),
             )
             return
         db.find_or_create_block(workout_id, block_type)
         custom_items = [dict(row) for row in db.list_custom_exercises(update.effective_user.id, block_type)]
-        await query.edit_message_text(
+        await _edit(
+            query,
             f"Блок {block_title(block_type)}. Выбери упражнение.",
             reply_markup=exercise_keyboard(workout_id, block_type, custom_items=custom_items),
         )
@@ -192,14 +203,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if source == "seed":
             exercise = exercise_by_index(block_type, int(value_raw))
             if exercise is None:
-                await query.edit_message_text("Упражнение не найдено.")
+                await _edit(query, "Упражнение не найдено.")
                 return
             exercise_name = exercise["name"]
         else:
             custom_items = db.list_custom_exercises(update.effective_user.id, block_type)
             selected = next((row for row in custom_items if int(row["id"]) == int(value_raw)), None)
             if selected is None:
-                await query.edit_message_text("Пользовательское упражнение не найдено.")
+                await _edit(query, "Пользовательское упражнение не найдено.")
                 return
             exercise_name = selected["name"]
         entry_id = db.add_exercise_entry(workout_id, block_type, exercise_name)
@@ -210,16 +221,18 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _, workout_id_raw, block_type = data.split(":", 2)
         context.user_data["new_exercise_workout_id"] = int(workout_id_raw)
         context.user_data["new_exercise_category"] = block_type
-        await query.edit_message_text(
-            f"Пришли название нового упражнения для категории {block_title(block_type)} одним сообщением."
+        await _edit(
+            query,
+            f"Пришли название нового упражнения для категории {block_title(block_type)} одним сообщением.",
         )
         return
 
     if data.startswith("managecat:"):
         _, block_type = data.split(":", 1)
         context.user_data["manage_exercise_category"] = block_type
-        await query.edit_message_text(
-            f"Пришли название нового упражнения для категории {block_title(block_type)} одним сообщением."
+        await _edit(
+            query,
+            f"Пришли название нового упражнения для категории {block_title(block_type)} одним сообщением.",
         )
         return
 
@@ -227,11 +240,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         entry_id = int(data.split(":")[1])
         entry = db.get_entry(entry_id)
         if entry is None:
-            await query.edit_message_text("Упражнение не найдено.")
+            await _edit(query, "Упражнение не найдено.")
             return
-        exercise = exercise_by_name(entry["exercise_name"]) or {"weight_presets": [5, 10, 15], "rep_presets": [8, 10, 12]}
-        await query.edit_message_text(
-            f"{entry['exercise_name']}\nВыбери вес:",
+        exercise = exercise_by_name(entry["exercise_name"]) or {"weight_presets": [5, 10, 15]}
+        await _edit(
+            query,
+            f"{entry['exercise_name']}\nВыбери вес или введи его вручную.",
             reply_markup=weight_keyboard(entry_id, _build_weight_presets(entry, exercise["weight_presets"])),
         )
         return
@@ -239,44 +253,25 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("weightmanual:"):
         entry_id = int(data.split(":")[1])
         context.user_data["manual_weight_entry_id"] = entry_id
-        await query.edit_message_text("Пришли вес одним сообщением. Можно с дробной частью, например 7.5")
+        await _edit(query, "Пришли вес одним сообщением. Можно с дробной частью, например 7.5")
         return
 
     if data.startswith("weight:"):
         _, entry_id_raw, weight_raw = data.split(":", 2)
         entry_id = int(entry_id_raw)
-        entry = db.get_entry(entry_id)
-        if entry is None:
-            await query.edit_message_text("Упражнение не найдено.")
-            return
-        exercise = exercise_by_name(entry["exercise_name"]) or {"rep_presets": [8, 10, 12]}
-        await query.edit_message_text(
-            f"{entry['exercise_name']}\nВес {weight_raw} кг. Теперь выбери повторы:",
-            reply_markup=reps_keyboard(entry_id, float(weight_raw), exercise["rep_presets"]),
-        )
-        return
-
-    if data.startswith("repsmanual:"):
-        _, entry_id_raw, weight_raw = data.split(":", 2)
-        context.user_data["manual_reps_entry_id"] = int(entry_id_raw)
+        context.user_data["manual_reps_entry_id"] = entry_id
         context.user_data["manual_reps_weight"] = float(weight_raw)
-        await query.edit_message_text("Пришли количество повторов одним сообщением.")
-        return
-
-    if data.startswith("reps:"):
-        _, entry_id_raw, weight_raw, reps_raw = data.split(":", 3)
-        entry_id = int(entry_id_raw)
-        db.add_set(entry_id=entry_id, weight_kg=float(weight_raw), reps=int(reps_raw))
-        await _show_entry(query, entry_id, notice=f"Подход сохранен: {weight_raw} кг x {reps_raw}")
+        await _edit(query, f"Вес {weight_raw} кг. Теперь пришли количество повторов одним сообщением.")
         return
 
     if data.startswith("deleteworkout:"):
         workout_id = int(data.split(":")[1])
         workout = db.get_workout(workout_id)
         if workout is None:
-            await query.edit_message_text("Тренировка уже удалена.", reply_markup=main_menu_keyboard())
+            await _edit(query, "Тренировка уже удалена.", reply_markup=main_menu_keyboard())
             return
-        await query.edit_message_text(
+        await _edit(
+            query,
             f"Удалить тренировку от {format_workout_date(workout['workout_date'])}?",
             reply_markup=confirm_delete_workout_keyboard(workout_id),
         )
@@ -285,13 +280,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("deleteconfirm:"):
         workout_id = int(data.split(":")[1])
         db.delete_workout(workout_id)
-        await query.edit_message_text("Тренировка удалена.", reply_markup=main_menu_keyboard())
+        await _edit(query, "Тренировка удалена.", reply_markup=main_menu_keyboard())
         return
 
     if data.startswith("note:"):
         entry_id = int(data.split(":")[1])
         context.user_data["note_entry_id"] = entry_id
-        await query.edit_message_text("Пришли комментарий одним сообщением. Например: забивается поясница.")
+        await _edit(query, "Пришли комментарий одним сообщением. Например: забивается поясница.")
+        return
+
+    if data.startswith("workoutnote:"):
+        workout_id = int(data.split(":")[1])
+        context.user_data["workout_note_workout_id"] = workout_id
+        await _edit(query, "Пришли комментарий ко всей тренировке одним сообщением.")
         return
 
     if data.startswith("entryback:"):
@@ -302,7 +303,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("summary:"):
         workout_id = int(data.split(":")[1])
         snapshot = db.get_workout_snapshot(workout_id)
-        await query.edit_message_text(
+        await _edit(
+            query,
             build_workout_summary(snapshot),
             reply_markup=workout_keyboard(workout_id),
         )
@@ -312,12 +314,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         workout_id = int(data.split(":")[1])
         db.complete_workout(workout_id)
         snapshot = db.get_workout_snapshot(workout_id)
-        text = build_workout_summary(snapshot) + "\n\n" + build_next_workout_guidance(
-            snapshot,
-            db=db,
-            telegram_user_id=update.effective_user.id,
-        )
-        await query.edit_message_text(text, reply_markup=main_menu_keyboard())
+        await _edit(query, build_completion_message(snapshot), reply_markup=main_menu_keyboard())
         return
 
     if data.startswith("cardio:"):
@@ -332,53 +329,11 @@ async def _handle_cardio_callback(query, context: ContextTypes.DEFAULT_TYPE, dat
 
     if action == "machine":
         machine = parts[3]
-        await query.edit_message_text(
-            f"{machine}: выбери время",
-            reply_markup=cardio_duration_keyboard(workout_id, machine),
-        )
-        return
-
-    if action == "duration":
-        machine = parts[3]
-        duration = int(parts[4])
-        await query.edit_message_text(
-            f"{machine}: {duration} мин. Теперь скорость.",
-            reply_markup=cardio_speed_keyboard(workout_id, machine, duration),
-        )
-        return
-
-    if action == "speed":
-        machine = parts[3]
-        duration = int(parts[4])
-        speed = parts[5]
-        await query.edit_message_text(
-            f"{machine}: теперь наклон.",
-            reply_markup=cardio_incline_keyboard(workout_id, machine, duration, speed),
-        )
-        return
-
-    if action == "incline":
-        machine = parts[3]
-        duration = int(parts[4])
-        speed_raw = parts[5]
-        incline_raw = parts[6]
-        speed = None if speed_raw == "skip" else float(speed_raw)
-        incline = None if incline_raw == "skip" else float(incline_raw)
-        cardio_id = db.add_cardio_entry(
-            workout_id=workout_id,
-            machine=machine,
-            duration_min=duration,
-            speed_kph=speed,
-            incline_pct=incline,
-            note=None,
-        )
-        context.user_data["pending_cardio_note"] = cardio_id
-        await query.edit_message_text(
-            "Кардио сохранено. Если хочешь, пришли одним сообщением комментарий про кардио.\n"
-            "Если комментарий не нужен, нажми меню тренировки ниже.",
-            reply_markup=workout_keyboard(workout_id),
-        )
-        return
+        context.user_data["cardio_workout_id"] = workout_id
+        context.user_data["cardio_machine"] = machine
+        context.user_data.pop("cardio_duration", None)
+        context.user_data.pop("cardio_speed", None)
+        await _edit(query, f"{machine}: пришли время в минутах одним сообщением. Например: 22")
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -389,7 +344,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     manual_reps_entry_id = context.user_data.pop("manual_reps_entry_id", None)
     manual_reps_weight = context.user_data.pop("manual_reps_weight", None)
     note_entry_id = context.user_data.pop("note_entry_id", None)
+    workout_note_workout_id = context.user_data.pop("workout_note_workout_id", None)
     pending_cardio_entry_id = context.user_data.pop("pending_cardio_note", None)
+    cardio_workout_id = context.user_data.get("cardio_workout_id")
+    cardio_machine = context.user_data.get("cardio_machine")
+    cardio_duration = context.user_data.get("cardio_duration")
+    cardio_speed = context.user_data.get("cardio_speed")
     new_exercise_workout_id = context.user_data.pop("new_exercise_workout_id", None)
     new_exercise_category = context.user_data.pop("new_exercise_category", None)
     manage_exercise_category = context.user_data.pop("manage_exercise_category", None)
@@ -407,10 +367,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             context.user_data["manual_weight_entry_id"] = manual_weight_entry_id
             await update.effective_message.reply_text("Не смогла распознать вес. Пришли число, например 45 или 7.5")
             return
-        exercise = exercise_by_name(entry["exercise_name"]) or {"rep_presets": [8, 10, 12]}
+        context.user_data["manual_reps_entry_id"] = manual_weight_entry_id
+        context.user_data["manual_reps_weight"] = weight
         await update.effective_message.reply_text(
-            f"Вес {format_weight(weight)} кг. Теперь выбери повторы или введи их вручную.",
-            reply_markup=reps_keyboard(manual_weight_entry_id, weight, exercise["rep_presets"]),
+            f"Вес {format_weight(weight)} кг. Теперь пришли количество повторов одним сообщением."
         )
         return
 
@@ -457,17 +417,74 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
+    if workout_note_workout_id:
+        db.set_workout_note(workout_note_workout_id, text)
+        snapshot = db.get_workout_snapshot(workout_note_workout_id)
+        await update.effective_message.reply_text(
+            "Комментарий к тренировке добавлен.\n\n" + build_workout_summary(snapshot),
+            reply_markup=workout_keyboard(workout_note_workout_id),
+        )
+        return
+
     if pending_cardio_entry_id:
         db.set_cardio_note(pending_cardio_entry_id, text)
-        with db.connect() as conn:
-            cardio = conn.execute(
-                "select workout_id from cardio_entries where id = ?",
-                (pending_cardio_entry_id,),
-            ).fetchone()
+        cardio = db.get_cardio_entry(pending_cardio_entry_id)
         workout_id = int(cardio["workout_id"]) if cardio else None
         await update.effective_message.reply_text(
             "Комментарий к кардио добавлен.",
             reply_markup=workout_keyboard(workout_id) if workout_id is not None else main_menu_keyboard(),
+        )
+        return
+
+    if cardio_workout_id and cardio_machine and cardio_duration is None:
+        try:
+            duration = int(text)
+            if duration <= 0:
+                raise ValueError
+        except ValueError:
+            await update.effective_message.reply_text("Не смогла распознать время. Пришли целое число минут, например 22")
+            return
+        context.user_data["cardio_duration"] = duration
+        await update.effective_message.reply_text("Теперь пришли скорость дорожки одним сообщением. Например: 5.4")
+        return
+
+    if cardio_workout_id and cardio_machine and cardio_duration is not None and cardio_speed is None:
+        try:
+            speed = float(text.replace(",", "."))
+            if speed <= 0:
+                raise ValueError
+        except ValueError:
+            await update.effective_message.reply_text("Не смогла распознать скорость. Пришли число, например 5.4")
+            return
+        context.user_data["cardio_speed"] = speed
+        await update.effective_message.reply_text("Теперь пришли наклон дорожки одним сообщением. Например: 7")
+        return
+
+    if cardio_workout_id and cardio_machine and cardio_duration is not None and cardio_speed is not None:
+        try:
+            incline = float(text.replace(",", "."))
+            if incline < 0:
+                raise ValueError
+        except ValueError:
+            await update.effective_message.reply_text("Не смогла распознать наклон. Пришли число, например 7")
+            return
+        cardio_id = db.add_cardio_entry(
+            workout_id=cardio_workout_id,
+            machine=cardio_machine,
+            duration_min=cardio_duration,
+            speed_kph=float(cardio_speed),
+            incline_pct=incline,
+            note=None,
+        )
+        context.user_data.pop("cardio_workout_id", None)
+        context.user_data.pop("cardio_machine", None)
+        context.user_data.pop("cardio_duration", None)
+        context.user_data.pop("cardio_speed", None)
+        context.user_data["pending_cardio_note"] = cardio_id
+        await update.effective_message.reply_text(
+            "Кардио сохранено. Если хочешь, пришли комментарий к кардио одним сообщением.\n"
+            "Если комментарий не нужен, можно нажать кнопки ниже или отправить /cancel.",
+            reply_markup=workout_keyboard(cardio_workout_id),
         )
         return
 
@@ -499,7 +516,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def _show_entry(query, entry_id: int, notice: str | None = None) -> None:
     entry = db.get_entry(entry_id)
     if entry is None:
-        await query.edit_message_text("Упражнение не найдено.")
+        await _edit(query, "Упражнение не найдено.")
         return
     sets = db.get_entry_sets(entry_id)
     lines = [entry["exercise_name"]]
@@ -514,33 +531,35 @@ async def _show_entry(query, entry_id: int, notice: str | None = None) -> None:
     if entry["note"]:
         lines.append("")
         lines.append(f"Комментарий: {entry['note']}")
-    await query.edit_message_text(
+    await _edit(
+        query,
         "\n".join(lines),
         reply_markup=entry_keyboard(entry_id, int(entry["workout_id"])),
     )
 
 
-async def _show_last_workout(query, telegram_user_id: int) -> None:
+async def _open_last_workout(query, telegram_user_id: int) -> None:
     workouts = db.list_latest_workouts(telegram_user_id, limit=1)
     if not workouts:
-        await query.edit_message_text("Пока нет тренировок в базе.", reply_markup=main_menu_keyboard())
+        await _edit(query, "Пока нет тренировок в базе.", reply_markup=main_menu_keyboard())
         return
-    workout_id = int(workouts[0]["id"])
-    snapshot = db.get_workout_snapshot(workout_id)
-    await query.edit_message_text(build_workout_summary(snapshot), reply_markup=workout_keyboard(workout_id))
-
-
-async def _show_last_plan(query, telegram_user_id: int) -> None:
-    workouts = db.list_latest_workouts(telegram_user_id, limit=1)
-    if not workouts:
-        await query.edit_message_text("Сначала сохрани хотя бы одну тренировку.", reply_markup=main_menu_keyboard())
-        return
-    workout_id = int(workouts[0]["id"])
-    snapshot = db.get_workout_snapshot(workout_id)
-    await query.edit_message_text(
-        build_next_workout_guidance(snapshot, db=db, telegram_user_id=telegram_user_id),
-        reply_markup=main_menu_keyboard(),
+    workout = workouts[0]
+    workout_id = int(workout["id"])
+    await _edit(
+        query,
+        _format_workout_hint(workout_id, workout["workout_date"]),
+        reply_markup=workout_keyboard(workout_id),
     )
+
+
+async def _show_last_summary(query, telegram_user_id: int) -> None:
+    workouts = db.list_latest_workouts(telegram_user_id, limit=1)
+    if not workouts:
+        await _edit(query, "Пока нет тренировок в базе.", reply_markup=main_menu_keyboard())
+        return
+    workout_id = int(workouts[0]["id"])
+    snapshot = db.get_workout_snapshot(workout_id)
+    await _edit(query, build_workout_summary(snapshot), reply_markup=workout_keyboard(workout_id))
 
 
 def run() -> None:
