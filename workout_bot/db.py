@@ -71,6 +71,8 @@ class Database:
                     entry_id integer not null,
                     weight_kg real not null,
                     reps integer not null,
+                    side_label text,
+                    note text,
                     sort_order integer not null
                 );
 
@@ -101,6 +103,14 @@ class Database:
             }
             if "note" not in workout_columns:
                 conn.execute("alter table workouts add column note text")
+            set_columns = {
+                row["name"]
+                for row in conn.execute("pragma table_info(exercise_sets)").fetchall()
+            }
+            if "side_label" not in set_columns:
+                conn.execute("alter table exercise_sets add column side_label text")
+            if "note" not in set_columns:
+                conn.execute("alter table exercise_sets add column note text")
 
     def ensure_user(self, telegram_user_id: int) -> None:
         with self.connect() as conn:
@@ -224,6 +234,25 @@ class Database:
             )
             return int(cursor.lastrowid)
 
+    def find_or_create_exercise_entry(self, workout_id: int, block_type: str, exercise_name: str) -> int:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                select ee.id
+                from exercise_entries ee
+                join workout_blocks wb on wb.id = ee.block_id
+                where ee.workout_id = ?
+                  and wb.block_type = ?
+                  and ee.exercise_name = ?
+                order by ee.id desc
+                limit 1
+                """,
+                (workout_id, block_type, exercise_name),
+            ).fetchone()
+            if row:
+                return int(row["id"])
+        return self.add_exercise_entry(workout_id, block_type, exercise_name)
+
     def get_entry(self, entry_id: int) -> sqlite3.Row | None:
         with self.connect() as conn:
             return conn.execute(
@@ -238,19 +267,20 @@ class Database:
                 (note.strip(), entry_id),
             )
 
-    def add_set(self, entry_id: int, weight_kg: float, reps: int) -> None:
+    def add_set(self, entry_id: int, weight_kg: float, reps: int, side_label: str | None = None) -> int:
         with self.connect() as conn:
             next_order = conn.execute(
                 "select coalesce(max(sort_order), 0) + 1 from exercise_sets where entry_id = ?",
                 (entry_id,),
             ).fetchone()[0]
-            conn.execute(
+            cursor = conn.execute(
                 """
-                insert into exercise_sets (entry_id, weight_kg, reps, sort_order)
-                values (?, ?, ?, ?)
+                insert into exercise_sets (entry_id, weight_kg, reps, side_label, sort_order)
+                values (?, ?, ?, ?, ?)
                 """,
-                (entry_id, weight_kg, reps, next_order),
+                (entry_id, weight_kg, reps, side_label, next_order),
             )
+            return int(cursor.lastrowid)
 
     def get_entry_sets(self, entry_id: int) -> list[sqlite3.Row]:
         with self.connect() as conn:
@@ -262,6 +292,25 @@ class Database:
                 """,
                 (entry_id,),
             ).fetchall()
+
+    def get_last_set_for_entry(self, entry_id: int) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                """
+                select * from exercise_sets
+                where entry_id = ?
+                order by sort_order desc, id desc
+                limit 1
+                """,
+                (entry_id,),
+            ).fetchone()
+
+    def set_set_note(self, set_id: int, note: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "update exercise_sets set note = ? where id = ?",
+                (note.strip(), set_id),
+            )
 
     def add_cardio_entry(
         self,

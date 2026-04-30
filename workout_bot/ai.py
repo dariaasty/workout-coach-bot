@@ -225,6 +225,8 @@ def _serialize_snapshot(snapshot: dict) -> dict:
                     {
                         "weight_kg": float(item["weight_kg"]),
                         "reps": int(item["reps"]),
+                        "side_label": item["side_label"],
+                        "note": item["note"],
                     }
                     for item in snapshot["sets_by_entry"].get(int(entry["id"]), [])
                 ],

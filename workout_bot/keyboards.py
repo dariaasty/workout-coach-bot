@@ -76,13 +76,14 @@ def exercise_keyboard(workout_id: int, block_type: str, custom_items: list[dict]
     return InlineKeyboardMarkup(buttons)
 
 
-def entry_keyboard(entry_id: int, workout_id: int) -> InlineKeyboardMarkup:
+def entry_keyboard(entry_id: int, workout_id: int, block_type: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton("Добавить подход", callback_data=f"addset:{entry_id}"),
-                InlineKeyboardButton("Комментарий", callback_data=f"note:{entry_id}"),
+                InlineKeyboardButton("Комментарий к подходу", callback_data=f"note:{entry_id}"),
             ],
+            [InlineKeyboardButton("К упражнениям блока", callback_data=f"blockmenu:{workout_id}:{block_type}")],
             [InlineKeyboardButton("К тренировке", callback_data=f"workout:{workout_id}")],
         ]
     )
@@ -101,6 +102,19 @@ def weight_keyboard(entry_id: int, presets: list[float]) -> InlineKeyboardMarkup
     buttons.append([InlineKeyboardButton("Ввести вес вручную", callback_data=f"weightmanual:{entry_id}")])
     buttons.append([InlineKeyboardButton("Отмена", callback_data=f"entryback:{entry_id}")])
     return InlineKeyboardMarkup(buttons)
+
+
+def side_keyboard(entry_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Левая сторона", callback_data=f"side:{entry_id}:Левая"),
+                InlineKeyboardButton("Правая сторона", callback_data=f"side:{entry_id}:Правая"),
+            ],
+            [InlineKeyboardButton("Без стороны", callback_data=f"side:{entry_id}:")],
+            [InlineKeyboardButton("Отмена", callback_data=f"entryback:{entry_id}")],
+        ]
+    )
 
 
 def confirm_delete_workout_keyboard(workout_id: int) -> InlineKeyboardMarkup:

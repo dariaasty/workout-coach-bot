@@ -30,6 +30,19 @@ def format_workout_date(value: str) -> str:
     return f"{dt.day} {month_names[dt.month]} {dt.year}"
 
 
+def format_side_label(value: str | None) -> str:
+    if not value:
+        return ""
+    return f"{value} - "
+
+
+def format_set_line(item, idx: int) -> str:
+    line = f"  {idx}. {format_side_label(item['side_label'])}{format_weight(item['weight_kg'])} кг x {item['reps']}"
+    if item["note"]:
+        line += f" ({item['note']})"
+    return line
+
+
 def build_workout_summary(snapshot: dict) -> str:
     workout = snapshot["workout"]
     lines = [f"Тренировка {format_workout_date(workout['workout_date'])}"]
@@ -38,12 +51,14 @@ def build_workout_summary(snapshot: dict) -> str:
 
     grouped: dict[str, list[str]] = {}
     for entry in snapshot["entries"]:
+        sets = snapshot["sets_by_entry"].get(int(entry["id"]), [])
+        if not sets and not entry["note"]:
+            continue
         block = entry["block_type"]
         grouped.setdefault(block, [])
         grouped[block].append(f"• {entry['exercise_name']}")
-        sets = snapshot["sets_by_entry"].get(int(entry["id"]), [])
         for idx, item in enumerate(sets, start=1):
-            grouped[block].append(f"  {idx}. {format_weight(item['weight_kg'])} кг x {item['reps']}")
+            grouped[block].append(format_set_line(item, idx))
         if entry["note"]:
             grouped[block].append(f"  Комментарий: {entry['note']}")
 

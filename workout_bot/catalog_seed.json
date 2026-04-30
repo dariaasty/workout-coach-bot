@@ -69,6 +69,7 @@
     },
     {
       "name": "Болгарские выпады",
+      "track_sides": true,
       "weight_presets": [5, 7.5, 10],
       "rep_presets": [8, 10, 12]
     },
@@ -101,6 +102,7 @@
     },
     {
       "name": "Тяга одной гантели из-за головы",
+      "track_sides": true,
       "weight_presets": [7.5, 10, 12.5],
       "rep_presets": [10, 12, 15]
     },
